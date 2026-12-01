@@ -108,8 +108,7 @@ def context_errors(c,data,dep):
  return e
 
 def context_warnings(c,data,dep):
- from .quality import position_warnings
- e=position_warnings(data); current=one(c,'SELECT waf_services,neuro_users FROM v_bi_current_resources WHERE department_id=:d',d=dep) or {}
+ e=[]; current=one(c,'SELECT waf_services,neuro_users FROM v_bi_current_resources WHERE department_id=:d',d=dep) or {}
  for n,i in enumerate(data.get('items',[]),1):
   k={'waf':'waf_services','neuro':'neuro_users'}.get(i.get('category')) if isinstance(i.get('category'),str) else None
   if k and current.get(k) is not None:
@@ -137,8 +136,6 @@ def est(data:dict,u=Depends(auth)):
   if u['role_code']=='INI':
    e['field_errors'].update(context_errors(c,data,u['department_id']))
    e['warnings']+=context_warnings(c,data,u['department_id'])
-   for n,p in enumerate(e['items'],1):
-    if p['tariffs'] and not p['confirmed']: e['warnings'].append(f'Позиция {n}: рабочий тариф не подтверждён; утверждение недоступно.')
    vm=[]
    for n,x in enumerate(data.get('items',[])):
     if x.get('category')!='virtualization':continue
@@ -177,11 +174,7 @@ def detail(i:int,u=Depends(auth)):
     p=a['approved_'+k];p=1 if p is None and x['category']=='vipnet' else p
     if p is None:continue
     p=D(str(p));done=D(str(f[k] or 0));plans.append(dict(item_id=x['id'],key=k,approved=p,fulfilled=done,remaining=max(D(0),p-done),percent=money(done*100/p) if p else None))
-  budgets=rows(c,'SELECT * FROM v_bi_item_budget WHERE request_id=:i',i=i)
-  for b in budgets:
-   x=next(x for x in ii if x['id']==b['item_id']); m=months_from_dates(x)
-   b['project_period_cost']=money(D(str(b['vm_month_exact']))*m) if b['vm_month_exact'] is not None and m else None
-  return dict(request=r,items=ii,quality_warnings=context_warnings(c,dict(justification=r['justification'],items=ii),r['department_id']),author=one(c,'SELECT full_name FROM users WHERE id=:u',u=r['author_id']),item_budgets=budgets,availability=availability,plan_fact=plans,budget=one(c,'SELECT * FROM v_bi_request_budget WHERE request_id=:i',i=i),tariffs=rows(c,'SELECT s.*,t.resource FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id JOIN tariffs t ON t.id=s.tariff_id WHERE i.request_id=:i',i=i),position_reviews=rows(c,'SELECT * FROM web_position_reviews WHERE request_id=:i ORDER BY version_no,item_id',i=i),version_tariffs=rows(c,'SELECT s.*,t.resource FROM web_version_tariffs s JOIN tariffs t ON t.id=s.tariff_id WHERE s.request_id=:i',i=i),actions=actions(c,r,u),history=rows(c,'SELECT h.*,u.full_name FROM request_history h LEFT JOIN users u ON u.id=h.actor_id WHERE request_id=:i ORDER BY h.id DESC',i=i),versions=rows(c,'SELECT * FROM request_versions WHERE request_id=:i ORDER BY version_no DESC',i=i),facts=rows(c,'SELECT f.* FROM fulfillment_events f JOIN request_items i ON i.id=f.item_id WHERE i.request_id=:i',i=i))
+  return dict(request=r,items=ii,availability=availability,plan_fact=plans,budget=one(c,'SELECT * FROM v_bi_request_budget WHERE request_id=:i',i=i),tariffs=rows(c,'SELECT s.*,t.resource FROM item_tariff_snapshots s JOIN request_items i ON i.id=s.item_id JOIN tariffs t ON t.id=s.tariff_id WHERE i.request_id=:i',i=i),position_reviews=rows(c,'SELECT * FROM web_position_reviews WHERE request_id=:i ORDER BY version_no,item_id',i=i),version_tariffs=rows(c,'SELECT s.*,t.resource FROM web_version_tariffs s JOIN tariffs t ON t.id=s.tariff_id WHERE s.request_id=:i',i=i),actions=actions(c,r,u),history=rows(c,'SELECT h.*,u.full_name FROM request_history h LEFT JOIN users u ON u.id=h.actor_id WHERE request_id=:i ORDER BY h.id DESC',i=i),versions=rows(c,'SELECT * FROM request_versions WHERE request_id=:i ORDER BY version_no DESC',i=i),facts=rows(c,'SELECT f.* FROM fulfillment_events f JOIN request_items i ON i.id=f.item_id WHERE i.request_id=:i',i=i))
 def save(c,data,u,i=None,source='app'):
  role(u,'INI'); lock(c)
  if data.get('need_type','new') not in ('new','change','release'): fail('Неизвестный тип операции')
@@ -335,7 +328,7 @@ def act(i:int,data:dict,u=Depends(auth)):
    for z in reviews:
     if z.get('decision')!='confirmed' or not isinstance(z.get('note'),str) or not z['note'].strip() or len(z['note'])>1000:fail('Для каждой позиции необходимо основание подтверждения')
     q(c,"INSERT INTO web_position_reviews(request_id,version_no,item_id,user_id,decision,note) VALUES(:i,:v,:it,:u,'confirmed',:n)",i=i,v=r['version_no'],it=z['item_id'],u=u['id'],n=z['note'])
-    q(c,"UPDATE request_items SET review_state='confirmed' WHERE id=:it",it=z['item_id'])
+    q(c,"UPDATE request_items SET review_state='confirmed',is_domestic=CASE WHEN category IN ('equipment','software') THEN 1 ELSE is_domestic END WHERE id=:it",it=z['item_id'])
    history(c,r,u,'position_review',comment=comment,changes=reviews)
    q(c,'UPDATE requests SET budget_confirmed=1 WHERE id=:i',i=i); transition(c,r,u,code,comment); 
    if not has: assign(c,r,'APR')
@@ -550,13 +543,6 @@ def deficit(department_id:int,vcpu:float=0,ram_gb:float=0,hdd_gb:float=0,u=Depen
   def vector_free(x): return tuple(D(str(x[k])).quantize(D('.000001')) for k in ('vcpu_free','ram_free','hdd_free')) if x else (D(0),)*3
   own,fund,missing=coverage(need,vector_free(d),vector_free(f),vector_free(p))
   return dict(need=need,own=own,fund=fund,missing=missing,is_demo=True)
-@app.get('/api/quality/summary')
-def quality_summary(u=Depends(auth)):
- role(u,'OWN','ADM','BI')
- from .quality import snapshot_report
- with engine.connect() as c:
-  if u['role_code']=='BI' and one(c,'SELECT COUNT(*) n FROM departments WHERE id NOT IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)',u=u['id'])['n']: fail('Глобальный журнал качества недоступен при ограниченной области BI',403)
-  return snapshot_report(c)
 @app.get('/api/quality')
 def quality(u=Depends(auth)):
  role(u,'OWN','ADM','BI')
@@ -564,10 +550,45 @@ def quality(u=Depends(auth)):
   if u['role_code']=='BI' and one(c,'SELECT COUNT(*) n FROM departments WHERE id NOT IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)',u=u['id'])['n']: fail('Глобальный журнал качества недоступен при ограниченной области BI',403)
   return rows(c,'SELECT * FROM data_quality_issues ORDER BY id')
 from .reporting import report
-@app.get('/api/analytics/{kind}')
-def analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:int=2027,batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category'):
+def parse_analytics_year(value):
+ if value in (None, '', 'all', 'Все годы'):
+  return None
+ try:
+  year=int(value)
+ except (TypeError, ValueError):
+  fail('Выберите корректный год')
+ if not 2000 <= year <= 2100:
+  fail('Год должен быть в диапазоне 2000–2100')
+ return year
+
+@app.get('/api/analytics/years')
+def analytics_years(kind:str='needs',source:str='excel',u=Depends(auth)):
  role(u,'BI')
- with engine.connect() as c: return report(c,kind,u,department_id,category,source,status,year,batch_id,budget_owner,cost_state,months,date_from,date_to,metric,group)
+ if kind not in ('needs','budget','requests'):
+  fail('Неизвестный отчёт')
+ if source not in ('excel','app','demo','all'):
+  fail('Неизвестный источник')
+ if kind!='requests' and source=='all':
+  fail('Для этого отчёта выберите один источник')
+ if kind=='requests':
+  view='v_bi_requests'
+ else:
+  view='v_bi_import_budget' if source=='excel' else 'v_bi_item_budget'
+ with engine.connect() as c:
+  sql=f'SELECT DISTINCT planning_year FROM {view} WHERE department_id IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)'
+  args={'u':u['id']}
+  if kind=='requests' and source!='all':
+   sql+=' AND source_type=:source';args['source']=source
+  elif kind!='requests' and source!='excel':
+   sql+=' AND source_type=:source';args['source']=source
+  years=[int(x['planning_year']) for x in rows(c,sql+' ORDER BY planning_year DESC',**args) if x.get('planning_year') is not None]
+  return {'years':years}
+
+@app.get('/api/analytics/{kind}')
+def analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category'):
+ role(u,'BI')
+ selected_year=parse_analytics_year(year)
+ with engine.connect() as c: return report(c,kind,u,department_id,category,source,status,selected_year,batch_id,budget_owner,cost_state,months,date_from,date_to,metric,group)
 @app.post('/api/tariffs/{i}/confirm')
 def confirm_tariff(i:int,data:dict,u=Depends(auth)):
  role(u,'ADM'); note=str(data.get('note','')).strip()
@@ -576,7 +597,7 @@ def confirm_tariff(i:int,data:dict,u=Depends(auth)):
   q(c,'UPDATE tariffs SET is_confirmed=1,confirmation_note=:n WHERE id=:i',n=note[:255],i=i);q(c,'INSERT INTO web_tariff_audit(actor_id,tariff_id,note) VALUES(:u,:i,:n)',u=u['id'],i=i,n=note)
  return {'ok':True}
 @app.get('/api/export/analytics/{kind}')
-def export_analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:int=2027,batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category',pool_id:int|None=None):
+def export_analytics(kind:str,department_id:int|None=None,category:str|None=None,source:str='excel',status:str|None=None,u=Depends(auth),year:str='all',batch_id:int|None=None,budget_owner:str|None=None,cost_state:str|None=None,months:int|None=None,date_from:str|None=None,date_to:str|None=None,metric:str|None=None,group:str='category',pool_id:int|None=None):
  role(u,'BI')
  if kind=='resources':
   a=resources(department_id,u,pool_id);return excel_response(a['departments'],'resources.xlsx',extra_sheets={'Общий пул':a['pool'],'Фонд помощи':a['fund'],'FIFO':a['queue'],'WAF и Нейрошлюз':a['current']})

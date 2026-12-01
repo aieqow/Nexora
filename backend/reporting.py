@@ -26,10 +26,14 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
  if date_from and date_to and date_from>date_to: bad('Начало периода позже окончания')
  if kind=='requests' and source=='excel': source='all'
  if source=='excel' and status: bad('Статус применим только к заявкам')
- scope='department_id IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u) AND planning_year=:year'; args=dict(u=u['id'],year=year)
+ scope='department_id IN (SELECT department_id FROM bi_department_scope WHERE user_id=:u)'; args=dict(u=u['id'])
+ if year is not None:
+  scope+=' AND planning_year=:year';args['year']=year
  if department_id is not None: scope+=' AND department_id=:dep';args['dep']=department_id
  if kind=='requests': view='v_bi_requests'
- elif source=='excel': view='v_bi_import_budget';scope+=' AND batch_id=COALESCE(:batch,(SELECT MAX(id) FROM import_batches))';args['batch']=batch_id
+ elif source=='excel':
+  view='v_bi_import_budget'
+  if batch_id is not None: scope+=' AND batch_id=:batch';args['batch']=batch_id
  else: view='v_bi_item_budget'
  if source!='excel' and source!='all': scope+=' AND source_type=:source';args['source']=source
  if status: scope+=' AND status=:status';args['status']=status
@@ -76,7 +80,7 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
    exact=x.get('vm_month_exact')
    if exact is None and all(x.get(k) is not None for k in ('vcpu','ram_gb','hdd_gb')):
     # Imported view annual uses tariff register; derive exact from same register, not rounded annual.
-    t={z['resource']:D(str(z['price'])) for z in rows(c,'SELECT resource,price FROM tariffs WHERE valid_from<=:d ORDER BY valid_from',d=f'{year}-01-01')}
+    t={z['resource']:D(str(z['price'])) for z in rows(c,'SELECT resource,price FROM tariffs WHERE valid_from<=:d ORDER BY valid_from',d=f"{x.get('planning_year') or year or datetime.now().year}-01-01")}
     if all(k in t for k in ('vcpu','ram_gb','hdd_gb')):exact=sum(D(str(x[k]))*t[k] for k in ('vcpu','ram_gb','hdd_gb'))
    x['project_period_cost']=money(D(str(exact))*scenario) if exact is not None else None
   if x['category']=='virtualization' and not months and source!='excel' and not months_from_dates(x):x['project_period_cost']=None
@@ -107,4 +111,4 @@ def report(c,kind,u,department_id=None,category=None,source='excel',status=None,
   for x in result:
    k=x['category'] if group=='category' else x['department'];v=1 if metric=='count' else x.get(metric)
    if v is not None:series[k]=series.get(k,0)+v
- return dict(rows=result,kpis=kpis,series=series,summary=summary,source=source,plan_fact=plan,stage_history=history,metric=metric,group=group,filters=dict(department_id=department_id,category=category,status=status,source=source,year=year,batch_id=batch_id,budget_owner=budget_owner,cost_state=cost_state,months=months,date_from=date_from,date_to=date_to),updated_at=datetime.now().isoformat())
+ return dict(rows=result,kpis=kpis,series=series,summary=summary,source=source,plan_fact=plan,stage_history=history,metric=metric,group=group,filters=dict(department_id=department_id,category=category,status=status,source=source,year=year if year is not None else 'all',batch_id=batch_id,budget_owner=budget_owner,cost_state=cost_state,months=months,date_from=date_from,date_to=date_to),updated_at=datetime.now().isoformat())

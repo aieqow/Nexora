@@ -87,6 +87,8 @@ def create_import_draft(i:int,data:dict,u=Depends(auth)):
   if x:
    if x['author_id']==u['id']: return {'id':x['request_id'],'message':'Черновик уже создан'}
    fail('Позиция уже перенесена другим инициатором подразделения',409)
+  if int(n['planning_year']) != 2027:
+   fail('Историческая потребность доступна в аналитике. Создать рабочую заявку можно только для планового 2027 года.',400)
   item={k:n[k] for k in ('category','name','qty','vcpu','ram_gb','hdd_gb','quarter','employees','reason','unit_price','reported_cost','tokens_per_employee_day','expected_effect')}
   # The source row remains immutable. No invented contact, budget, dates or justification.
   for k in ('name','employees','reason','expected_effect'):

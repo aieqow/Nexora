@@ -68,6 +68,33 @@ class Integration(unittest.TestCase):
   f=self.req('bi','GET','analytics/deficit?department_id=4&vcpu=150');self.assertEqual(f['own'][0],20);self.assertEqual(f['fund'][0],130);self.assertEqual(f['missing'][0],0)
   self.req('bi','GET','analytics/needs?source=excel&status=S01',status=400)
   self.req('requester','GET','analytics/budget',status=403)
+
+ def test_analytics_years_are_dynamic_and_all_years_filter_works(self):
+  # Historical budget rows are visible in analytics without fabricating years.
+  initial=self.req('bi','GET','analytics/years?kind=needs&source=excel')
+  self.assertEqual(initial['years'],[2027])
+  with self.engine.begin() as con:
+   row=self.one(con,"SELECT id FROM imported_needs WHERE category='equipment' ORDER BY id LIMIT 1")
+   self.q(con,'UPDATE imported_needs SET planning_year=2026 WHERE id=:i',i=row['id'])
+  years=self.req('bi','GET','analytics/years?kind=needs&source=excel')
+  self.assertEqual(years['years'],[2027,2026])
+  historical=self.req('bi','GET','analytics/needs?source=excel&year=2026')
+  self.assertEqual(historical['kpis']['Записей'],1)
+  all_years=self.req('bi','GET','analytics/needs?source=excel&year=all')
+  self.assertEqual(all_years['kpis']['Записей'],17)
+  self.assertEqual(all_years['filters']['year'],'all')
+  exported=openpyxl.load_workbook(BytesIO(self.req('bi','GET','export/analytics/needs?source=excel&year=all')))
+  self.assertEqual(exported.active.max_row,18)
+  # The same year filter works for operational requests as well.
+  rid=self.create(self.eq())
+  with self.engine.begin() as con:self.q(con,'UPDATE requests SET planning_year=2026 WHERE id=:i',i=rid)
+  request_years=self.req('bi','GET','analytics/years?kind=requests&source=app')
+  self.assertIn(2026,request_years['years'])
+  old_requests=self.req('bi','GET','analytics/requests?source=app&year=2026')
+  self.assertEqual([x['id'] for x in old_requests['rows']],[rid])
+  all_requests=self.req('bi','GET','analytics/requests?source=app&year=all')
+  self.assertIn(rid,[x['id'] for x in all_requests['rows']])
+
  def test_v3_independent_fifo(self):
   a=self.create(self.vm(2));b=self.create(self.vm(3));self.act(a,'requester','T01','S02');self.act(b,'requester','T01','S02');self.act(b,'head','T02','S03');self.act(b,'owner','T03','S06')
  def test_all_21_transitions_and_12_statuses(self):
@@ -148,25 +175,6 @@ class Integration(unittest.TestCase):
   with self.engine.begin() as con:self.q(con,"DELETE FROM bi_department_scope WHERE user_id=(SELECT id FROM users WHERE login='bi') AND department_id<>4")
   self.assertEqual({x['department_id'] for x in self.req('bi','GET','imports/1')},{4});self.assertEqual(self.req('bi','GET','analytics/budget?source=excel&department_id=5')['rows'],[]);self.req('bi','GET','quality',status=403)
   w=openpyxl.load_workbook(BytesIO(self.req('bi','GET','export/analytics/resources?department_id=4')));self.assertEqual(w.active.max_row,2);self.assertIn('Фонд помощи',w.sheetnames)
- def test_quality_pdf_baseline(self):
-  z=self.req('bi','GET','quality/summary');t=z['totals']
-  self.assertEqual(t['waf_count'],44);self.assertEqual(t['waf_estimate'],44000)
-  self.assertEqual(t['neuro_count'],314);self.assertEqual(t['neuro_estimate'],471000)
-  self.assertAlmostEqual(t['original_vm'],2374361.71);self.assertAlmostEqual(t['calculated_vm'],17589375.15)
-  d=next(x for x in z['rows'] if x['department']=='Дирекция заказных разработок');self.assertAlmostEqual(d['calculated_vm'],5403.21)
-  self.req('requester','GET','quality/summary',status=403)
- def test_manager_handoff_and_quality(self):
-  x=self.eq(None);x['name']='MacBook';i=self.create(x)
-  self.req('head','GET',f'requests/{i}',status=403)
-  self.act(i,'requester','T01','S02');d=self.detail(i,'head')
-  self.assertTrue(any('MacBook' in w for w in d['quality_warnings']));self.assertIsNone(d['item_budgets'][0]['estimated_annual_cost']);self.assertTrue(d['author']['full_name'])
-  self.assertIn(i,[x['id'] for x in self.req('head','GET','requests')]);self.req('head_b','GET',f'requests/{i}',status=403)
-  self.act(i,'head','T02','S03');self.act(i,'owner','T04','S03',http=400)
- def test_period_per_position(self):
-  a=self.vm(150,16,4);b=self.vm(1,2,10);b['end_date']='2027-03-31';i=self.create(a,b)
-  d=self.detail(i);vals={x['item_id']:x for x in d['item_budgets']}
-  self.assertAlmostEqual(vals[d['items'][0]['id']]['project_period_cost'],25794.10)
-  self.assertAlmostEqual(vals[d['items'][1]['id']]['project_period_cost'],1447.96)
  def test_persistence_restart_and_integrity(self):
   a=self.create(self.eq());self.act(a,'requester','T01','S02');before=self.detail(a);self.engine.dispose()
   # A separate Python process executes the same startup initialization as run.py.

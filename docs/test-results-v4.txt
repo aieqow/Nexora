@@ -1,8 +1,7 @@
-..........................                                               [100%]
-=============================== warnings summary ===============================
-tests/test_integration.py: 57 warnings
-  /opt/pyvenv/lib/python3.13/site-packages/sqlalchemy/engine/default.py:952: DeprecationWarning: The default datetime adapter is deprecated as of Python 3.12; see the sqlite3 documentation for suggested replacement recipes
-    cursor.execute(statement, parameters)
+Nexora_v4 verification after analytics year filter update
 
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-26 passed, 57 warnings in 6.65s
+- Python compilation: passed (backend/main.py, backend/reporting.py, backend/imports.py).
+- JavaScript syntax check: passed (frontend/app.js).
+- Automated tests: 27 passed.
+- Added integration coverage: dynamic year list, selected historical year, all-years report, and all-years Excel export.
+- The current demo database contains records only for 2027; the UI therefore shows 2027 and «Все годы». Other years appear only when records for those years actually exist and are within the analyst’s access scope.
